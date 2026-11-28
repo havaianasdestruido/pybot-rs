@@ -216,8 +216,8 @@ pub const MODULES: &[ModuleDef] = &[
 
 /// Module names, sorted, with their index into [`MODULES`].
 ///
-/// A sorted array, not a map: a lookup is a scan of 109 pairs, and the order is pinned by
-/// `tests/registry.rs`, so a binary search could replace the scan without changing behaviour.
+/// A sorted array, not a map: the order is pinned by `tests/registry.rs`, and [`lookup`]
+/// binary-searches it.
 #[rustfmt::skip]
 pub const NAME_INDEX: &[(&str, u16)] = &[
     ("a_cake_between_its_layers", 31),
@@ -357,12 +357,14 @@ pub fn find(name: &str) -> Option<&'static ModuleDef> {
 /// A module id by name.
 #[must_use]
 pub fn lookup(name: &str) -> Option<ModuleId> {
-    // A linear scan over 109 pairs beats a binary search that must stay perfectly sorted;
-    // `tests::the_name_index_is_sorted_and_points_correctly` still pins the order.
-    let (_, index) = NAME_INDEX
-        .iter()
-        .find(|(candidate, _)| *candidate == name)?;
-    Some(ModuleId::from_index(*index))
+    // `NAME_INDEX` is sorted and unique (pinned by
+    // `tests::the_name_index_is_sorted_and_points_correctly`), so a binary search is exact:
+    // O(log n) probes instead of the average O(n/2) string comparisons of a scan. Called a
+    // hundred-plus times per turn (one per module with a hook, plus one per candidate).
+    match NAME_INDEX.binary_search_by(|probe| probe.0.cmp(name)) {
+        Ok(position) => NAME_INDEX.get(position).map(|row| ModuleId::from_index(row.1)),
+        Err(_) => None,
+    }
 }
 
 /// Every module, in arbitration order.

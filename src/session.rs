@@ -204,12 +204,13 @@ impl Session {
     /// Install a winning snapshot's memory back into the session (its `turns` mirror is
     /// ignored: the runtime owns the log).
     pub fn apply(&mut self, snapshot: &Snapshot) {
-        let mut cleaned = snapshot.clone();
-        // Neither the runtime's mirror nor a module-written `turns` key may enter the memory:
-        // the turn log is `Session::turns`, and only `log_turn` appends to it.
-        cleaned.clear_mirror();
-        cleaned.map_mut().remove("turns");
-        self.memory.restore(&cleaned);
+        // Neither the runtime's mirror nor a module-written `turns` key may enter the
+        // memory: the turn log is `Session::turns`, and only `log_turn` appends to it.
+        // One clone of the ordinary map, moved into the memory — no snapshot copy, no
+        // second clone inside `restore`.
+        let mut map = snapshot.map().clone();
+        let _ = map.remove("turns");
+        self.memory.restore_map(map, snapshot.dropped_writes());
     }
 
     /// The conversation as it would be keyed by the corpus (`session` id), when the caller has

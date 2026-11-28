@@ -23,6 +23,7 @@
 //! `Value` layer stays as the (de)serialisation format.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::limits;
 use crate::pyutil;
@@ -415,8 +416,9 @@ impl Memory {
     /// so the runtime can always hand modules the `turns` view, even when a conversation has
     /// filled the ordinary budget (which a long session does: the cap is 512 keys and every
     /// module may add one). Installing it costs nothing — it never evicts a key nor counts as
-    /// a dropped write — and [`Snapshot::map_mut`] lets the runtime strip it again before a
-    /// winning snapshot is installed in the session, so it can never leak into the memory.
+    /// a dropped write — and it never reaches the session: installing a winning snapshot copies
+    /// only the ordinary map (see [`crate::session::Session::apply`]), so the mirror cannot
+    /// leak into the memory.
     #[must_use]
     pub fn snapshot_with_mirror(&self, key: &str, value: Value) -> Snapshot {
         let mut map = self.map.clone();
@@ -426,7 +428,7 @@ impl Memory {
         Snapshot {
             map,
             dropped_writes: self.dropped_writes,
-            mirror: Some((key.to_string(), value)),
+            mirror: Some((key.to_string(), Arc::new(value))),
         }
     }
 
@@ -442,8 +444,16 @@ impl Memory {
 
     /// Install a snapshot's contents in place (Python `memory.clear(); memory.update(copy)`).
     pub fn restore(&mut self, snapshot: &Snapshot) {
-        self.map.replace_with(&snapshot.map);
-        self.dropped_writes = snapshot.dropped_writes;
+        self.restore_map(snapshot.map.clone(), snapshot.dropped_writes);
+    }
+
+    /// Replace the contents with `map` (moved in) and adopt `dropped_writes`.
+    ///
+    /// [`Memory::restore`] without the intermediate step: the caller clones the ordinary
+    /// map once, strips what may not enter the memory, and hands ownership over.
+    pub(crate) fn restore_map(&mut self, map: Map, dropped_writes: usize) {
+        self.map = map;
+        self.dropped_writes = dropped_writes;
     }
 
     /// The canonical JSON of the whole memory.
@@ -482,13 +492,18 @@ impl Memory {
 }
 
 /// A module's private copy of the memory. Writes stay here unless the module wins.
+///
+/// The runtime-owned mirror key is shared by reference ([`Arc`]): a turn hands each module a
+/// clone of the snapshot, and the mirror holds the whole conversation log, so cloning it per
+/// module would make every turn quadratic in the log's length. Cloning a snapshot shares the
+/// mirror; writing it replaces the `Arc` (copy-on-write), which keeps the log untouched.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     map: Map,
     dropped_writes: usize,
     /// A reserved runtime-owned key that sits outside the ordinary budget (see
     /// [`Memory::snapshot_with_mirror`]).
-    mirror: Option<(String, Value)>,
+    mirror: Option<(String, Arc<Value>)>,
 }
 
 impl Snapshot {
@@ -497,7 +512,7 @@ impl Snapshot {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         match &self.mirror {
-            Some((mirror_key, value)) if mirror_key == key => Some(value),
+            Some((mirror_key, value)) if mirror_key == key => Some(value.as_ref()),
             _ => self.map.get(key),
         }
     }
@@ -510,7 +525,7 @@ impl Snapshot {
     pub fn set(&mut self, key: impl Into<String>, value: Value) -> bool {
         let key = key.into();
         if self.mirror.as_ref().is_some_and(|(name, _)| *name == key) {
-            self.mirror = Some((key, value));
+            self.mirror = Some((key, Arc::new(value)));
             return true;
         }
         if self.map.set(key, value).is_ok() {
@@ -549,18 +564,23 @@ impl Snapshot {
     /// how the runtime makes a snapshot safe to install).
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         if self.mirror.as_ref().is_some_and(|(name, _)| name == key) {
-            return self.mirror.take().map(|(_, value)| value);
+            // Take the mirror first: single owner moves the value out, a shared
+            // mirror clones it (copy-on-write).
+            return self.mirror.take().map(|(_, value)| match Arc::try_unwrap(value) {
+                Ok(value) => value,
+                Err(shared) => (*shared).clone(),
+            });
         }
         self.map.remove(key)
     }
 
-    /// The map, mutably (the runtime uses it to strip the read-only `turns` mirror).
+    /// The map, mutably (bookkeeping for snapshot surgery; the install path does not need it).
     pub fn map_mut(&mut self) -> &mut Map {
         &mut self.map
     }
 
-    /// Drop the runtime-owned mirror, if any. A snapshot is installed only after this, so the
-    /// mirror can never enter the conversation's memory.
+    /// Drop the runtime-owned mirror, if any. The install path ignores the mirror anyway;
+    /// this is for callers that want a snapshot with only ordinary keys.
     pub fn clear_mirror(&mut self) {
         self.mirror = None;
     }
