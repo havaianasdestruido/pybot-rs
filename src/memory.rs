@@ -23,6 +23,7 @@
 //! `Value` layer stays as the (de)serialisation format.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::limits;
 use crate::pyutil;
@@ -426,7 +427,7 @@ impl Memory {
         Snapshot {
             map,
             dropped_writes: self.dropped_writes,
-            mirror: Some((key.to_string(), value)),
+            mirror: Some((key.to_string(), Arc::new(value))),
         }
     }
 
@@ -482,13 +483,18 @@ impl Memory {
 }
 
 /// A module's private copy of the memory. Writes stay here unless the module wins.
+///
+/// The runtime-owned mirror key is shared by reference ([`Arc`]): a turn hands each module a
+/// clone of the snapshot, and the mirror holds the whole conversation log, so cloning it per
+/// module would make every turn quadratic in the log's length. Cloning a snapshot shares the
+/// mirror; writing it replaces the `Arc` (copy-on-write), which keeps the log untouched.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     map: Map,
     dropped_writes: usize,
     /// A reserved runtime-owned key that sits outside the ordinary budget (see
     /// [`Memory::snapshot_with_mirror`]).
-    mirror: Option<(String, Value)>,
+    mirror: Option<(String, Arc<Value>)>,
 }
 
 impl Snapshot {
@@ -497,7 +503,7 @@ impl Snapshot {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         match &self.mirror {
-            Some((mirror_key, value)) if mirror_key == key => Some(value),
+            Some((mirror_key, value)) if mirror_key == key => Some(value.as_ref()),
             _ => self.map.get(key),
         }
     }
@@ -510,7 +516,7 @@ impl Snapshot {
     pub fn set(&mut self, key: impl Into<String>, value: Value) -> bool {
         let key = key.into();
         if self.mirror.as_ref().is_some_and(|(name, _)| *name == key) {
-            self.mirror = Some((key, value));
+            self.mirror = Some((key, Arc::new(value)));
             return true;
         }
         if self.map.set(key, value).is_ok() {
@@ -549,7 +555,10 @@ impl Snapshot {
     /// how the runtime makes a snapshot safe to install).
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         if self.mirror.as_ref().is_some_and(|(name, _)| name == key) {
-            return self.mirror.take().map(|(_, value)| value);
+            return self
+                .mirror
+                .take()
+                .map(|(_, value)| Arc::try_unwrap(value).unwrap_or_else(|shared| (*shared).clone()));
         }
         self.map.remove(key)
     }
