@@ -416,8 +416,9 @@ impl Memory {
     /// so the runtime can always hand modules the `turns` view, even when a conversation has
     /// filled the ordinary budget (which a long session does: the cap is 512 keys and every
     /// module may add one). Installing it costs nothing — it never evicts a key nor counts as
-    /// a dropped write — and [`Snapshot::map_mut`] lets the runtime strip it again before a
-    /// winning snapshot is installed in the session, so it can never leak into the memory.
+    /// a dropped write — and it never reaches the session: installing a winning snapshot copies
+    /// only the ordinary map (see [`crate::session::Session::apply`]), so the mirror cannot
+    /// leak into the memory.
     #[must_use]
     pub fn snapshot_with_mirror(&self, key: &str, value: Value) -> Snapshot {
         let mut map = self.map.clone();
@@ -443,8 +444,16 @@ impl Memory {
 
     /// Install a snapshot's contents in place (Python `memory.clear(); memory.update(copy)`).
     pub fn restore(&mut self, snapshot: &Snapshot) {
-        self.map.replace_with(&snapshot.map);
-        self.dropped_writes = snapshot.dropped_writes;
+        self.restore_map(snapshot.map.clone(), snapshot.dropped_writes);
+    }
+
+    /// Replace the contents with `map` (moved in) and adopt `dropped_writes`.
+    ///
+    /// [`Memory::restore`] without the intermediate step: the caller clones the ordinary
+    /// map once, strips what may not enter the memory, and hands ownership over.
+    pub(crate) fn restore_map(&mut self, map: Map, dropped_writes: usize) {
+        self.map = map;
+        self.dropped_writes = dropped_writes;
     }
 
     /// The canonical JSON of the whole memory.
@@ -563,13 +572,13 @@ impl Snapshot {
         self.map.remove(key)
     }
 
-    /// The map, mutably (the runtime uses it to strip the read-only `turns` mirror).
+    /// The map, mutably (bookkeeping for snapshot surgery; the install path does not need it).
     pub fn map_mut(&mut self) -> &mut Map {
         &mut self.map
     }
 
-    /// Drop the runtime-owned mirror, if any. A snapshot is installed only after this, so the
-    /// mirror can never enter the conversation's memory.
+    /// Drop the runtime-owned mirror, if any. The install path ignores the mirror anyway;
+    /// this is for callers that want a snapshot with only ordinary keys.
     pub fn clear_mirror(&mut self) {
         self.mirror = None;
     }
