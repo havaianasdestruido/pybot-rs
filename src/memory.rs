@@ -566,10 +566,13 @@ impl Snapshot {
         if self.mirror.as_ref().is_some_and(|(name, _)| name == key) {
             // Take the mirror first: single owner moves the value out, a shared
             // mirror clones it (copy-on-write).
-            return self.mirror.take().map(|(_, value)| match Arc::try_unwrap(value) {
-                Ok(value) => value,
-                Err(shared) => (*shared).clone(),
-            });
+            return self
+                .mirror
+                .take()
+                .map(|(_, value)| match Arc::try_unwrap(value) {
+                    Ok(value) => value,
+                    Err(shared) => (*shared).clone(),
+                });
         }
         self.map.remove(key)
     }
