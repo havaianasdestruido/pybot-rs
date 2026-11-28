@@ -362,9 +362,7 @@ pub fn lookup(name: &str) -> Option<ModuleId> {
     // O(log n) probes instead of the average O(n/2) string comparisons of a scan. Called a
     // hundred-plus times per turn (one per module with a hook, plus one per candidate).
     match NAME_INDEX.binary_search_by(|probe| probe.0.cmp(name)) {
-        Ok(position) => NAME_INDEX
-            .get(position)
-            .map(|row| ModuleId::from_index(row.1)),
+        Ok(position) => NAME_INDEX.get(position).map(|row| ModuleId::from_index(row.1)),
         Err(_) => None,
     }
 }

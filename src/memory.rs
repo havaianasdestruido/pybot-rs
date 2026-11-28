@@ -564,10 +564,12 @@ impl Snapshot {
     /// how the runtime makes a snapshot safe to install).
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         if self.mirror.as_ref().is_some_and(|(name, _)| name == key) {
-            return self
-                .mirror
-                .take()
-                .map(|(_, value)| Arc::try_unwrap(value).unwrap_or_else(|shared| (*shared).clone()));
+            // Take the mirror first: single owner moves the value out, a shared
+            // mirror clones it (copy-on-write).
+            return self.mirror.take().map(|(_, value)| match Arc::try_unwrap(value) {
+                Ok(value) => value,
+                Err(shared) => (*shared).clone(),
+            });
         }
         self.map.remove(key)
     }
