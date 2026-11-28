@@ -98,8 +98,8 @@ def render(rows: list[tuple[str, float | int, list[str]]]) -> str:
     lines.append("")
     lines.append("/// Module names, sorted, with their index into [`MODULES`].")
     lines.append("///")
-    lines.append("/// A sorted array, not a map: a lookup is a scan of 109 pairs, and the order is pinned by")
-    lines.append("/// `tests/registry.rs`, so a binary search could replace the scan without changing behaviour.")
+    lines.append("/// A sorted array, not a map: the order is pinned by `tests/registry.rs`, and [`lookup`]")
+    lines.append("/// binary-searches it.")
     lines.append("#[rustfmt::skip]")
     lines.append("pub const NAME_INDEX: &[(&str, u16)] = &[")
     for name, index in names:
