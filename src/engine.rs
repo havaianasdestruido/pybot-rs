@@ -154,10 +154,9 @@ impl Engine {
             let answer = guarded(module, registry::Hook::Respond, faults, || {
                 handler.respond(turn, mine)
             });
-            let (Some(answer), Some(snapshot)) = (answer, Some(clone_snapshot(memory))) else {
-                continue;
-            };
-            let Some(reply) = answer else {
+            // Clone only for a module that actually proposes (one copy of the observed
+            // memory per candidate, not per module with a handler).
+            let Some(reply) = answer.flatten() else {
                 continue;
             };
             if reply.is_blank() {
@@ -169,7 +168,7 @@ impl Engine {
                 priority: module.priority,
                 reply,
             });
-            snapshots.push(snapshot);
+            snapshots.push(memory.clone());
         }
         (candidates, snapshots)
     }
@@ -297,10 +296,6 @@ fn handler_or_fault(
 ) -> Option<&'static dyn Module> {
     let id = registry::lookup(module.name)?;
     modules::handler_for(id)
-}
-
-fn clone_snapshot(snapshot: &Snapshot) -> Snapshot {
-    snapshot.clone()
 }
 
 /// Convenience: the module ids that define a hook, in order (for reports and tests).
