@@ -222,8 +222,8 @@ impl Engine {
             faults.candidates_reordered = true;
         }
 
-        let (reply, winner) = if candidates.is_empty() {
-            (Reply::fallback(), None)
+        let (reply, winner, winner_index) = if candidates.is_empty() {
+            (Reply::fallback(), None, None)
         } else {
             let input = ArbiterInput {
                 turn,
@@ -244,19 +244,14 @@ impl Engine {
             let reply = candidate.map_or_else(Reply::fallback, |c| c.reply.clone());
             let module = candidate.map(|c| c.module.clone());
             faults.arbiter_choice = Some(index);
-            (reply, module)
+            (reply, module, Some(index))
         };
 
-        // Only the winner's memory survives.
-        let winning_memory = winner
-            .as_ref()
-            .and_then(super::types::ModuleName::id)
-            .and_then(|id| {
-                snapshots
-                    .get(candidates.iter().position(|c| c.id == Some(id))?)
-                    .cloned()
-            })
-            .unwrap_or(observed.clone());
+        // Only the winner's memory survives. Candidates and snapshots are parallel vectors
+        // in arrival order, so the winner's snapshot sits at the winning index.
+        let winning_memory = winner_index
+            .and_then(|index| snapshots.get(index).cloned())
+            .unwrap_or_else(|| observed.clone());
         let after = self.run_after(turn, &reply, winning_memory, &mut faults);
         session.apply(&after);
         faults.memory_dropped_writes = session
